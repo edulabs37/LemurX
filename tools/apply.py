@@ -17,6 +17,7 @@ LemurX to a new Chromium = bump the pin, re-fetch, re-run this script, fix
 whatever patch no longer applies. That is the whole upgrade procedure.
 """
 import argparse
+import filecmp
 import os
 import shutil
 import subprocess
@@ -90,6 +91,9 @@ def link(copy: bool):
                 visit(os.path.join(rel, child))
             return
         if os.path.lexists(dst):
+            if (copy and not os.path.islink(dst) and os.path.isfile(dst)
+                    and filecmp.cmp(src, dst, shallow=False)):
+                return  # unchanged: keep its mtime so the build stays incremental
             if os.path.islink(dst) or copy:
                 os.remove(dst)
             else:
