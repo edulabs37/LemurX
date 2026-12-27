@@ -61,6 +61,16 @@ jobs:
           chmod +x chromium/fetch.sh
           ./chromium/fetch.sh
 
+      - name: Add depot_tools to PATH
+        run: |
+          echo "$DEPOT_TOOLS" >> "$GITHUB_PATH"
+          ls "$DEPOT_TOOLS" | head
+
+      - name: Install Chromium build dependencies
+        run: |
+          cd chromium/src
+          sudo ./build/install-build-deps.sh --android --no-prompt || true
+
       - name: Apply LemurX overlay
         run: |
           python3 tools/apply.py --copy
