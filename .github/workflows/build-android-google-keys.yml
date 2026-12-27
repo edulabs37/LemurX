@@ -16,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Runner label (ej: ubuntu-latest o self-hosted)'
+        description: 'Runner label (ej: blacksmith-16vcpu-ubuntu-2404)'
         required: false
-        default: 'ubuntu-latest'
+        default: 'blacksmith-16vcpu-ubuntu-2404'
   push:
     tags:
       - 'v*'
@@ -32,7 +32,7 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.runner || 'blacksmith-16vcpu-ubuntu-2404' }}
     timeout-minutes: 360
 
     steps:
@@ -89,6 +89,8 @@ jobs:
           GOOGLE_API_KEY_REMOTING: ${{ secrets.GOOGLE_API_KEY_REMOTING }}
           GOOGLE_API_KEY_SODA: ${{ secrets.GOOGLE_API_KEY_SODA }}
           GOOGLE_API_KEY_PARTIAL_TRANSLATE: ${{ secrets.GOOGLE_API_KEY_PARTIAL_TRANSLATE }}
+          GOOGLE_API_KEY_HATS: ${{ secrets.GOOGLE_API_KEY_HATS }}
+          GOOGLE_CDM_SERVER_CERTIFICATE: ${{ secrets.GOOGLE_CDM_SERVER_CERTIFICATE }}
           GOOGLE_CLIENT_ID_MAIN: ${{ secrets.GOOGLE_CLIENT_ID_MAIN }}
           GOOGLE_CLIENT_SECRET_MAIN: ${{ secrets.GOOGLE_CLIENT_SECRET_MAIN }}
           GOOGLE_CLIENT_ID_REMOTING: ${{ secrets.GOOGLE_CLIENT_ID_REMOTING }}
@@ -114,6 +116,8 @@ jobs:
               "GOOGLE_API_KEY_REMOTING": val("GOOGLE_API_KEY_REMOTING", "dummytoken"),
               "GOOGLE_API_KEY_SODA": val("GOOGLE_API_KEY_SODA", "dummytoken"),
               "GOOGLE_API_KEY_PARTIAL_TRANSLATE": val("GOOGLE_API_KEY_PARTIAL_TRANSLATE", "dummytoken"),
+              "GOOGLE_API_KEY_HATS": val("GOOGLE_API_KEY_HATS", "dummytoken"),
+              "GOOGLE_CDM_SERVER_CERTIFICATE": val("GOOGLE_CDM_SERVER_CERTIFICATE", "dummytoken"),
               "GOOGLE_CLIENT_ID_MAIN": val("GOOGLE_CLIENT_ID_MAIN", "dummytoken"),
               "GOOGLE_CLIENT_SECRET_MAIN": val("GOOGLE_CLIENT_SECRET_MAIN", "dummytoken"),
               "GOOGLE_CLIENT_ID_REMOTING": val("GOOGLE_CLIENT_ID_REMOTING", "dummytoken"),
@@ -123,7 +127,7 @@ jobs:
               "GOOGLE_DEFAULT_CLIENT_ID": val("GOOGLE_DEFAULT_CLIENT_ID", ""),
               "GOOGLE_DEFAULT_CLIENT_SECRET": val("GOOGLE_DEFAULT_CLIENT_SECRET", ""),
           }
-          for k in ("GOOGLE_CDM_SERVER_CERTIFICATE", "GOOGLE_API_KEY_SHARING",
+          for k in ("GOOGLE_API_KEY_SHARING",
                     "GOOGLE_API_KEY_READ_ALOUD", "GOOGLE_API_KEY_FRESNEL",
                     "GOOGLE_API_KEY_BOCA", "GOOGLE_API_KEY_CROS_SYSTEM_GEO",
                     "GOOGLE_API_KEY_CROS_CHROME_GEO"):
@@ -151,6 +155,23 @@ jobs:
           with open(os.path.join(internal, "BUILD.gn"), "w") as f:
               f.write('group("generate_metrics_key_header") {\n}\n')
           print("Headers generated in", internal)
+          PY
+
+      - name: Apply AppHooks WebAPK server URL patch
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "chromium/src/chrome/android/java/src/org/chromium/chrome/browser/AppHooks.java"
+          s = open(p).read()
+          url = "https://webapk.googleapis.com/v1/webApks/?alt=proto&key=AIzaSyCGgcaMWVY1k8QB8qNeL7pcvssM4Zlp2v8"
+          new, n = re.subn(
+              r'(getWebApkServerUrl\(\)\s*\{\s*return\s*)"[^"]*"',
+              r'\1"' + url + '"', s, count=1)
+          if n != 1:
+              print("WARNING: getWebApkServerUrl not found; file unchanged")
+          else:
+              open(p, "w").write(new)
+              print("Patched getWebApkServerUrl in AppHooks.java")
           PY
 
       - name: Configure GN args
