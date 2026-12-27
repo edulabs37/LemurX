@@ -231,6 +231,12 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START ))
           budget=$(( (JOB_TIMEOUT_MINUTES - POST_BUILD_MARGIN_MINUTES) * 60 - elapsed ))
           echo "Build time budget: $(( budget / 60 )) min"
+          # timeout treats 0 as "no limit" and fails on negatives.
+          if [ "$budget" -lt 60 ]; then
+            echo "::warning::No queda tiempo para compilar en este job; vuelve a ejecutar el workflow para continuar."
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # SIGINT lets siso stop cleanly and keep its state on the sticky disk.
           set +e
           timeout -s INT -k 10m "$budget" autoninja -C "$OUT_DIR" chrome_public_apk
