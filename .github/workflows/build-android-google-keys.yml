@@ -160,6 +160,11 @@ jobs:
 
           # Google services: use keys from google_apis/internal/*.h
           use_official_google_api_keys = true
+          # Faster build (menos LTO y sin simbolos)
+          use_thin_lto = false
+          symbol_level = 0
+          blink_symbol_level = 0
+          v8_enable_backtrace = false
           EOF
           cd chromium/src
           gn gen "$OUT_DIR" --args="$(cat "$RUNNER_TEMP/args.gn")"
