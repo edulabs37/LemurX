@@ -61,10 +61,16 @@ jobs:
           chmod +x chromium/fetch.sh
           ./chromium/fetch.sh
 
-      - name: Add depot_tools to PATH
+      - name: Add depot_tools to PATH and bootstrap
         run: |
           echo "$DEPOT_TOOLS" >> "$GITHUB_PATH"
-          ls "$DEPOT_TOOLS" | head
+          export PATH="$DEPOT_TOOLS:$PATH"
+          cd "$DEPOT_TOOLS"
+          if [ -x ./ensure_bootstrap ]; then
+            ./ensure_bootstrap
+          else
+            ./gclient --version
+          fi
 
       - name: Install Chromium build dependencies
         run: |
