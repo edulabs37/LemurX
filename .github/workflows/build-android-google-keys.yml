@@ -1,0 +1,220 @@
+name: Build LemurX Android (Google API keys + signing)
+
+# Compila LemurX (overlay sobre Chromium 154.0.8037.49) para Android:
+#   1. Descarga Chromium con chromium/fetch.sh
+#   2. Aplica el overlay LemurX con tools/apply.py --copy
+#   3. Inyecta google_apis/internal/{google_chrome_api_keys,metrics_signing_key}.h
+#      a partir de los secretos del repositorio
+#   4. Compila chrome_public_apk con use_official_google_api_keys = true
+#   5. Firma el APK con la keystore de secretos
+#   6. Sube el APK como artifact y crea un Release en tags v*
+#
+# Requiere un runner con ~150 GB de disco libre y 32+ GB de RAM.
+# Se puede indicar un runner self-hosted en workflow_dispatch -> runner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label (ej: ubuntu-latest o self-hosted)'
+        required: false
+        default: 'ubuntu-latest'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  OUT_DIR: out/lemurx
+  DEPOT_TOOLS: ${{ github.workspace }}/depot_tools
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout LemurX overlay
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install base dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl python3 python3-pip lsb-release unzip zip \
+            openjdk-17-jdk ca-certificates
+
+      - name: Fetch pinned Chromium (154.0.8037.49)
+        run: |
+          chmod +x chromium/fetch.sh
+          ./chromium/fetch.sh
+
+      - name: Apply LemurX overlay
+        run: |
+          python3 tools/apply.py --copy
+
+      - name: Inject Google API keys from secrets
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GOOGLE_METRICS_SIGNING_KEY: ${{ secrets.GOOGLE_METRICS_SIGNING_KEY }}
+          GOOGLE_API_KEY_ANDROID_NON_STABLE: ${{ secrets.GOOGLE_API_KEY_ANDROID_NON_STABLE }}
+          GOOGLE_API_KEY_REMOTING: ${{ secrets.GOOGLE_API_KEY_REMOTING }}
+          GOOGLE_API_KEY_SODA: ${{ secrets.GOOGLE_API_KEY_SODA }}
+          GOOGLE_API_KEY_PARTIAL_TRANSLATE: ${{ secrets.GOOGLE_API_KEY_PARTIAL_TRANSLATE }}
+          GOOGLE_CLIENT_ID_MAIN: ${{ secrets.GOOGLE_CLIENT_ID_MAIN }}
+          GOOGLE_CLIENT_SECRET_MAIN: ${{ secrets.GOOGLE_CLIENT_SECRET_MAIN }}
+          GOOGLE_CLIENT_ID_REMOTING: ${{ secrets.GOOGLE_CLIENT_ID_REMOTING }}
+          GOOGLE_CLIENT_SECRET_REMOTING: ${{ secrets.GOOGLE_CLIENT_SECRET_REMOTING }}
+          GOOGLE_CLIENT_ID_REMOTING_HOST: ${{ secrets.GOOGLE_CLIENT_ID_REMOTING_HOST }}
+          GOOGLE_CLIENT_SECRET_REMOTING_HOST: ${{ secrets.GOOGLE_CLIENT_SECRET_REMOTING_HOST }}
+          GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+          GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os
+          src = os.path.abspath("chromium/src")
+          internal = os.path.join(src, "google_apis", "internal")
+          os.makedirs(internal, exist_ok=True)
+
+          def val(name, default=""):
+              v = os.environ.get(name, "")
+              return v if v else default
+
+          defs = {
+              "GOOGLE_API_KEY": val("GOOGLE_API_KEY", "dummytoken"),
+              "GOOGLE_API_KEY_ANDROID_NON_STABLE": val("GOOGLE_API_KEY_ANDROID_NON_STABLE", "dummytoken"),
+              "GOOGLE_API_KEY_REMOTING": val("GOOGLE_API_KEY_REMOTING", "dummytoken"),
+              "GOOGLE_API_KEY_SODA": val("GOOGLE_API_KEY_SODA", "dummytoken"),
+              "GOOGLE_API_KEY_PARTIAL_TRANSLATE": val("GOOGLE_API_KEY_PARTIAL_TRANSLATE", "dummytoken"),
+              "GOOGLE_CLIENT_ID_MAIN": val("GOOGLE_CLIENT_ID_MAIN", "dummytoken"),
+              "GOOGLE_CLIENT_SECRET_MAIN": val("GOOGLE_CLIENT_SECRET_MAIN", "dummytoken"),
+              "GOOGLE_CLIENT_ID_REMOTING": val("GOOGLE_CLIENT_ID_REMOTING", "dummytoken"),
+              "GOOGLE_CLIENT_SECRET_REMOTING": val("GOOGLE_CLIENT_SECRET_REMOTING", "dummytoken"),
+              "GOOGLE_CLIENT_ID_REMOTING_HOST": val("GOOGLE_CLIENT_ID_REMOTING_HOST", "dummytoken"),
+              "GOOGLE_CLIENT_SECRET_REMOTING_HOST": val("GOOGLE_CLIENT_SECRET_REMOTING_HOST", "dummytoken"),
+              "GOOGLE_DEFAULT_CLIENT_ID": val("GOOGLE_DEFAULT_CLIENT_ID", ""),
+              "GOOGLE_DEFAULT_CLIENT_SECRET": val("GOOGLE_DEFAULT_CLIENT_SECRET", ""),
+          }
+          for k in ("GOOGLE_CDM_SERVER_CERTIFICATE", "GOOGLE_API_KEY_SHARING",
+                    "GOOGLE_API_KEY_READ_ALOUD", "GOOGLE_API_KEY_FRESNEL",
+                    "GOOGLE_API_KEY_BOCA", "GOOGLE_API_KEY_CROS_SYSTEM_GEO",
+                    "GOOGLE_API_KEY_CROS_CHROME_GEO"):
+              defs[k] = "dummytoken"
+
+          def cstr(s):
+              return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+          with open(os.path.join(internal, "google_chrome_api_keys.h"), "w") as f:
+              f.write("// Generated from GitHub Actions secrets\n")
+              f.write("#ifndef GOOGLE_APIS_INTERNAL_GOOGLE_CHROME_API_KEYS_H_\n")
+              f.write("#define GOOGLE_APIS_INTERNAL_GOOGLE_CHROME_API_KEYS_H_\n")
+              for k, v in defs.items():
+                  f.write("#define %s %s\n" % (k, cstr(v)))
+              f.write("#endif\n")
+
+          with open(os.path.join(internal, "metrics_signing_key.h"), "w") as f:
+              f.write("// Generated from GitHub Actions secrets\n")
+              f.write("#ifndef GOOGLE_APIS_INTERNAL_METRICS_SIGNING_KEY_H_\n")
+              f.write("#define GOOGLE_APIS_INTERNAL_METRICS_SIGNING_KEY_H_\n")
+              f.write("#define GOOGLE_METRICS_SIGNING_KEY %s\n" %
+                      cstr(val("GOOGLE_METRICS_SIGNING_KEY", "dummytoken")))
+              f.write("#endif\n")
+
+          with open(os.path.join(internal, "BUILD.gn"), "w") as f:
+              f.write('group("generate_metrics_key_header") {\n}\n')
+          print("Headers generated in", internal)
+          PY
+
+      - name: Configure GN args
+        run: |
+          cat tools/args.gn > "$RUNNER_TEMP/args.gn"
+          cat >> "$RUNNER_TEMP/args.gn" <<'EOF'
+
+          # Google services: use keys from google_apis/internal/*.h
+          use_official_google_api_keys = true
+          EOF
+          cd chromium/src
+          gn gen "$OUT_DIR" --args="$(cat "$RUNNER_TEMP/args.gn")"
+
+      - name: Build LemurX APK
+        run: |
+          cd chromium/src
+          autoninja -C "$OUT_DIR" chrome_public_apk
+
+      - name: Find built APK
+        id: apk
+        run: |
+          cd chromium/src
+          APK=$(find "$OUT_DIR/apks" -maxdepth 1 -name '*.apk' | sort | head -1)
+          if [ -z "$APK" ]; then
+            echo "No APK found"; ls -la "$OUT_DIR/apks" || true; exit 1
+          fi
+          echo "APK=$APK" >> "$GITHUB_OUTPUT"
+          ls -la "$OUT_DIR/apks"
+
+      - name: Sign APK with keystore secret
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -e
+          APK="${{ steps.apk.outputs.APK }}"
+          OUT="LemurX-${GITHUB_REF_NAME:-${GITHUB_SHA::8}}.apk"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::KEYSTORE_BASE64 no configurado; APK sin firmar"
+            cp "$APK" "$GITHUB_WORKSPACE/$OUT"
+          else
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            cd chromium/src
+            APKSIGNER=$(find third_party/android_sdk -name apksigner -type f | head -1)
+            ZIPALIGN=$(find third_party/android_sdk -name zipalign -type f | head -1)
+            if [ -z "$APKSIGNER" ]; then
+              echo "apksigner not found in android_sdk"; exit 1
+            fi
+            if [ -n "$ZIPALIGN" ]; then
+              "$ZIPALIGN" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+            else
+              cp "$APK" "$RUNNER_TEMP/aligned.apk"
+            fi
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/release.keystore" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KEYSTORE_PASSWORD" \
+              --key-pass "pass:$KEY_PASSWORD" \
+              --out "$GITHUB_WORKSPACE/$OUT" \
+              "$RUNNER_TEMP/aligned.apk"
+          fi
+          ls -la "$GITHUB_WORKSPACE/$OUT"
+          echo "SIGNED_APK=$GITHUB_WORKSPACE/$OUT" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LemurX-apk-${{ github.run_number }}
+          path: ${{ env.SIGNED_APK }}
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.SIGNED_APK }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
