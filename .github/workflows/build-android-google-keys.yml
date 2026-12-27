@@ -37,7 +37,7 @@ jobs:
 
     steps:
       - name: Checkout LemurX overlay
-        uses: actions/checkout@v4
+        uses: useblacksmith/checkout@v1
 
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
