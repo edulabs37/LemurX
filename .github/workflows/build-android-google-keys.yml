@@ -5,7 +5,8 @@ name: Build LemurX Android (Google API keys + signing)
 #   2. Aplica el overlay LemurX con tools/apply.py --copy
 #   3. Inyecta google_apis/internal/{google_chrome_api_keys,metrics_signing_key}.h
 #      a partir de los secretos del repositorio
-#   4. Compila chrome_public_apk con use_official_google_api_keys = true
+#   4. Compila solo chrome_public_apk, arm64 release, con
+#      use_official_google_api_keys = true (servicios de Google activos)
 #   5. Firma el APK con la keystore de secretos
 #   6. Sube el APK como artifact y crea un Release en tags v*
 #
@@ -101,13 +102,11 @@ jobs:
       - name: Inject Google API keys from secrets
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          GOOGLE_METRICS_SIGNING_KEY: ${{ secrets.GOOGLE_METRICS_SIGNING_KEY }}
           GOOGLE_API_KEY_ANDROID_NON_STABLE: ${{ secrets.GOOGLE_API_KEY_ANDROID_NON_STABLE }}
-          GOOGLE_API_KEY_REMOTING: ${{ secrets.GOOGLE_API_KEY_REMOTING }}
           GOOGLE_API_KEY_SODA: ${{ secrets.GOOGLE_API_KEY_SODA }}
           GOOGLE_API_KEY_PARTIAL_TRANSLATE: ${{ secrets.GOOGLE_API_KEY_PARTIAL_TRANSLATE }}
-          GOOGLE_API_KEY_HATS: ${{ secrets.GOOGLE_API_KEY_HATS }}
-          GOOGLE_CDM_SERVER_CERTIFICATE: ${{ secrets.GOOGLE_CDM_SERVER_CERTIFICATE }}
+          GOOGLE_API_KEY_REMOTING: ${{ secrets.GOOGLE_API_KEY_REMOTING }}
+          GOOGLE_METRICS_SIGNING_KEY: ${{ secrets.GOOGLE_METRICS_SIGNING_KEY }}
           GOOGLE_CLIENT_ID_MAIN: ${{ secrets.GOOGLE_CLIENT_ID_MAIN }}
           GOOGLE_CLIENT_SECRET_MAIN: ${{ secrets.GOOGLE_CLIENT_SECRET_MAIN }}
           GOOGLE_CLIENT_ID_REMOTING: ${{ secrets.GOOGLE_CLIENT_ID_REMOTING }}
@@ -118,37 +117,37 @@ jobs:
           GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
         run: |
           python3 - <<'PY'
-          import os
-          src = os.path.abspath("chromium/src")
-          internal = os.path.join(src, "google_apis", "internal")
+          import os, sys
+          internal = os.path.abspath("chromium/src/google_apis/internal")
           os.makedirs(internal, exist_ok=True)
 
-          def val(name, default=""):
-              v = os.environ.get(name, "")
-              return v if v else default
-
-          defs = {
-              "GOOGLE_API_KEY": val("GOOGLE_API_KEY", "dummytoken"),
-              "GOOGLE_API_KEY_ANDROID_NON_STABLE": val("GOOGLE_API_KEY_ANDROID_NON_STABLE", "dummytoken"),
-              "GOOGLE_API_KEY_REMOTING": val("GOOGLE_API_KEY_REMOTING", "dummytoken"),
-              "GOOGLE_API_KEY_SODA": val("GOOGLE_API_KEY_SODA", "dummytoken"),
-              "GOOGLE_API_KEY_PARTIAL_TRANSLATE": val("GOOGLE_API_KEY_PARTIAL_TRANSLATE", "dummytoken"),
-              "GOOGLE_API_KEY_HATS": val("GOOGLE_API_KEY_HATS", "dummytoken"),
-              "GOOGLE_CDM_SERVER_CERTIFICATE": val("GOOGLE_CDM_SERVER_CERTIFICATE", "dummytoken"),
-              "GOOGLE_CLIENT_ID_MAIN": val("GOOGLE_CLIENT_ID_MAIN", "dummytoken"),
-              "GOOGLE_CLIENT_SECRET_MAIN": val("GOOGLE_CLIENT_SECRET_MAIN", "dummytoken"),
-              "GOOGLE_CLIENT_ID_REMOTING": val("GOOGLE_CLIENT_ID_REMOTING", "dummytoken"),
-              "GOOGLE_CLIENT_SECRET_REMOTING": val("GOOGLE_CLIENT_SECRET_REMOTING", "dummytoken"),
-              "GOOGLE_CLIENT_ID_REMOTING_HOST": val("GOOGLE_CLIENT_ID_REMOTING_HOST", "dummytoken"),
-              "GOOGLE_CLIENT_SECRET_REMOTING_HOST": val("GOOGLE_CLIENT_SECRET_REMOTING_HOST", "dummytoken"),
-              "GOOGLE_DEFAULT_CLIENT_ID": val("GOOGLE_DEFAULT_CLIENT_ID", ""),
-              "GOOGLE_DEFAULT_CLIENT_SECRET": val("GOOGLE_DEFAULT_CLIENT_SECRET", ""),
-          }
-          for k in ("GOOGLE_API_KEY_SHARING",
-                    "GOOGLE_API_KEY_READ_ALOUD", "GOOGLE_API_KEY_FRESNEL",
-                    "GOOGLE_API_KEY_BOCA", "GOOGLE_API_KEY_CROS_SYSTEM_GEO",
-                    "GOOGLE_API_KEY_CROS_CHROME_GEO"):
-              defs[k] = "dummytoken"
+          # Keys Chromium reads on Android (google_apis/default_api_keys-inc.cc).
+          # HATS, the CDM certificate and the ChromeOS keys are not compiled
+          # into Android builds, so they are not needed here.
+          required = [
+              "GOOGLE_API_KEY",
+              "GOOGLE_API_KEY_ANDROID_NON_STABLE",
+              "GOOGLE_API_KEY_SODA",
+              "GOOGLE_API_KEY_PARTIAL_TRANSLATE",
+              "GOOGLE_METRICS_SIGNING_KEY",
+              "GOOGLE_CLIENT_ID_MAIN",
+              "GOOGLE_CLIENT_SECRET_MAIN",
+          ]
+          optional = [
+              "GOOGLE_API_KEY_REMOTING",
+              "GOOGLE_CLIENT_ID_REMOTING",
+              "GOOGLE_CLIENT_SECRET_REMOTING",
+              "GOOGLE_CLIENT_ID_REMOTING_HOST",
+              "GOOGLE_CLIENT_SECRET_REMOTING_HOST",
+              "GOOGLE_DEFAULT_CLIENT_ID",
+              "GOOGLE_DEFAULT_CLIENT_SECRET",
+          ]
+          env = {k: os.environ.get(k, "").strip() for k in required + optional}
+          missing = [k for k in required if not env[k]]
+          if missing:
+              for k in missing:
+                  print(f"::error::Falta el secreto {k}")
+              sys.exit(1)
 
           def cstr(s):
               return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
@@ -162,11 +161,13 @@ jobs:
               with open(path, "w") as f:
                   f.write(content)
 
+          keys = {k: v for k, v in env.items()
+                  if v and k != "GOOGLE_METRICS_SIGNING_KEY"}
           write_if_changed("google_chrome_api_keys.h",
               "// Generated from GitHub Actions secrets\n"
               "#ifndef GOOGLE_APIS_INTERNAL_GOOGLE_CHROME_API_KEYS_H_\n"
               "#define GOOGLE_APIS_INTERNAL_GOOGLE_CHROME_API_KEYS_H_\n"
-              + "".join("#define %s %s\n" % (k, cstr(v)) for k, v in defs.items())
+              + "".join("#define %s %s\n" % (k, cstr(v)) for k, v in keys.items())
               + "#endif\n")
 
           write_if_changed("metrics_signing_key.h",
@@ -174,26 +175,31 @@ jobs:
               "#ifndef GOOGLE_APIS_INTERNAL_METRICS_SIGNING_KEY_H_\n"
               "#define GOOGLE_APIS_INTERNAL_METRICS_SIGNING_KEY_H_\n"
               "#define GOOGLE_METRICS_SIGNING_KEY %s\n"
-              % cstr(val("GOOGLE_METRICS_SIGNING_KEY", "dummytoken"))
+              % cstr(env["GOOGLE_METRICS_SIGNING_KEY"])
               + "#endif\n")
 
           write_if_changed("BUILD.gn", 'group("generate_metrics_key_header") {\n}\n')
-          print("Headers generated in", internal)
+          print("Keys from secrets:", ", ".join(sorted(keys)) + ", GOOGLE_METRICS_SIGNING_KEY")
           PY
 
       - name: Apply AppHooks WebAPK server URL patch
+        env:
+          GOOGLE_API_KEY_WEBAPK: ${{ secrets.GOOGLE_API_KEY_WEBAPK }}
         run: |
           python3 - <<'PY'
-          import re
+          import os, re, sys
+          # PWA install (WebAPK) needs its own key; it is not a google_apis define.
+          key = os.environ.get("GOOGLE_API_KEY_WEBAPK", "").strip() or "AIzaSyCGgcaMWVY1k8QB8qNeL7pcvssM4Zlp2v8"
           p = "chromium/src/chrome/android/java/src/org/chromium/chrome/browser/AppHooks.java"
           s = open(p).read()
-          url = "https://webapk.googleapis.com/v1/webApks/?alt=proto&key=AIzaSyCGgcaMWVY1k8QB8qNeL7pcvssM4Zlp2v8"
+          url = "https://webapk.googleapis.com/v1/webApks/?alt=proto&key=" + key
           new, n = re.subn(
               r'(getWebApkServerUrl\(\)\s*\{\s*return\s*)"[^"]*"',
-              r'\1"' + url + '"', s, count=1)
+              lambda m: m.group(1) + '"' + url + '"', s, count=1)
           if n != 1:
-              print("WARNING: getWebApkServerUrl not found; file unchanged")
-          elif new == s:
+              print("::error::getWebApkServerUrl not found in AppHooks.java")
+              sys.exit(1)
+          if new == s:
               print("AppHooks.java already patched")
           else:
               open(p, "w").write(new)
@@ -225,6 +231,12 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START ))
           budget=$(( (JOB_TIMEOUT_MINUTES - POST_BUILD_MARGIN_MINUTES) * 60 - elapsed ))
           echo "Build time budget: $(( budget / 60 )) min"
+          # timeout treats 0 as "no limit" and fails on negatives.
+          if [ "$budget" -lt 60 ]; then
+            echo "::warning::No queda tiempo para compilar en este job; vuelve a ejecutar el workflow para continuar."
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # SIGINT lets siso stop cleanly and keep its state on the sticky disk.
           set +e
           timeout -s INT -k 10m "$budget" autoninja -C "$OUT_DIR" chrome_public_apk
@@ -249,6 +261,11 @@ jobs:
           fi
           echo "APK=$APK" >> "$GITHUB_OUTPUT"
           ls -la "$OUT_DIR/apks"
+          abis=$(unzip -Z1 "$APK" 'lib/*' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+          echo "ABIs in APK: $abis"
+          if [ "$abis" != "arm64-v8a " ]; then
+            echo "::error::Expected only arm64-v8a native libs, got: $abis"; exit 1
+          fi
 
       - name: Sign APK with keystore secret
         if: steps.build.outputs.complete == 'true'

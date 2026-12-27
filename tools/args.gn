@@ -6,6 +6,9 @@ is_debug = false
 is_java_debug = false
 is_component_build = false
 is_official_build = true
+# arm64 only. Official builds otherwise also compile a 32-bit (armeabi-v7a)
+# copy of the native code, roughly doubling C++ build time.
+enable_android_secondary_abi = false
 treat_warnings_as_errors = false
 
 # Local Siso. Remote execution is opt-in: set use_remoteexec=true and fill
